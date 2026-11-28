@@ -20,4 +20,8 @@ export class UsersService {
         const user = this.usersRepository.create(data);
         return this.usersRepository.save(user);
     }
+
+    findById(id: number) {
+        return this.usersRepository.findOne({ where: { id } });
+    }
 }

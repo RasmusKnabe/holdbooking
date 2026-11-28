@@ -9,6 +9,7 @@ import { ConfigService } from '@nestjs/config';
   imports: [
   UsersModule,
   JwtModule.registerAsync({
+    global: true,
     inject: [ConfigService],
     useFactory: (config: ConfigService) => ({
       secret: config.get('JWT_SECRET'),

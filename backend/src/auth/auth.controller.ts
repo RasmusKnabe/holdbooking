@@ -5,6 +5,9 @@ import { RegisterDto } from './dto/register.dto';
 import { AuthGuard } from './auth.guard';
 import type { AuthRequest } from './auth.types';
 import { UsersService } from '../users/users.service';
+import { RolesGuard } from './roles.guard';
+import { Roles } from './roles.decorator';
+import { UserRole } from '../users/user.entity';
 
 @Controller('auth')
 export class AuthController {
@@ -28,5 +31,12 @@ export class AuthController {
     @UseGuards(AuthGuard)
     me(@Req() req: AuthRequest) {
         return this.usersService.findById(req.user.sub);
+    }
+
+    @Get('admin-test')
+    @UseGuards(AuthGuard, RolesGuard)
+    @Roles(UserRole.Admin)
+    adminTest() {
+        return { ok: true };
     }
 }

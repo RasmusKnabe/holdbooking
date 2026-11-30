@@ -25,6 +25,6 @@ Eksamensprojekt på EK Webudvikling, 2. semester (Fullstack, Databaser 2, Udvikl
 
 ## Regler for AI-agenter
 - Ingen ændringer uden at `npm run lint` og `npm run build` er grønne
-- Ændringer i booking-, auth- eller adgangslogik kræver en test
+- Ændringer i booking-, auth- eller adgangslogik skal verificeres manuelt (Postman og race-scriptet) og gennemgås af udvikleren før commit
 - Commit ikke, og tilføj ikke Co-Authored-By. Udvikleren committer selv
 - Ret aldrig `.env`. Nye variabler tilføjes i `.env.example`

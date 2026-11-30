@@ -32,7 +32,13 @@ SKRIVEVEJLEDNING (fjernes inden aflevering)
 - Hvorfor relationel database (PostgreSQL) til booking:
   - Data er stærkt struktureret og har faste relationer
   - Integritet er kritisk: ingen overbooking og ingen dobbeltbooking → constraints og transaktioner (ACID)
-- Hvorfor PostgreSQL frem for MySQL eller andre: *(udfyldes)*
+- Hvorfor PostgreSQL frem for MySQL eller andre:
+  - `timestamptz`: gemmer tidspunkter i UTC og konverterer selv. MySQL's `TIMESTAMP` har år 2038-grænsen, og `DATETIME` har ingen tidszone
+  - CHECK-constraints (`capacity > 0`) har altid virket i Postgres. MySQL ignorerede dem indtil version 8.0.16
+  - Ægte enum-typer, rige index-typer og transaktionel DDL (skemaændringer kan rulles tilbage)
+  - Open source under PostgreSQL-licensen (ingen ejer som Oracle bag MySQL)
+  - Det er databasen, vi har brugt i undervisningen, og den er standard i NestJS/TypeORM-eksemplerne
+- Hvorfor ikke en dokument- eller grafdatabase som primær database: kort henvisning til afsnit 9–11
 
 ## 3. Datamodel *(1–1½ side · skrives 29/11)*
 
@@ -52,7 +58,13 @@ SKRIVEVEJLEDNING (fjernes inden aflevering)
 **Constraints, og hvorfor de ligger i databasen**
 - NOT NULL på fremmednøglerne, så en booking aldrig kan mangle en ejer eller et hold
 - UNIQUE på email og på (user_id, workshop_id). Databasen er sidste forsvar, også hvis backenden har en fejl.
-- ON DELETE CASCADE: sletter man et hold, forsvinder dets bookinger. Alternativet RESTRICT er overvejet. *(begrund valget)*
+- CHECK: `capacity > 0` og `duration_min > 0`. Samme regel ligger også i DTO'en (`@Min(1)`), så brugeren får en pæn 400-fejl, og databasen er sidste sikkerhedsnet (defense in depth)
+- Navngivne constraints og indexes (`uq_bookings_user_workshop`, `chk_workshops_capacity_positive` …) i stedet for TypeORMs autogenererede hash-navne, så fejlbeskeder og `\d` er til at læse
+- ON DELETE CASCADE: sletter man et hold, forsvinder dets bookinger. Tre muligheder blev overvejet:
+  - CASCADE (valgt): simpelt, ingen forældreløse bookinger. Ulempe: historikken forsvinder, og medlemmerne får ikke besked
+  - RESTRICT: databasen nægter at slette et hold med bookinger. Sikkert, men admin skal afmelde alle manuelt først
+  - Status "aflyst" (`cancelled_at`): holdet slettes aldrig. Det, man ville gøre i produktion, men det kræver ekstra logik overalt
+- Index på `bookings.workshop_id`: Postgres laver ikke automatisk index på fremmednøgler, og den kolonne bruges ved hver optælling af bookinger
 
 **Normalisering**
 - Ledige pladser gemmes ikke. De beregnes som capacity − COUNT(booking), fordi et gemt tal kan blive forkert, så der ikke er redundant data.
@@ -60,12 +72,19 @@ SKRIVEVEJLEDNING (fjernes inden aflevering)
 - Category er et simpelt felt og ikke en tabel. Det er en bevidst forenkling, og en tabel ville være en naturlig udvidelse.
 
 **Datatyper**
-- `timestamptz` i stedet for `timestamp`, så tidszonen er med
+- `timestamptz` i stedet for `timestamp` eller Unix-timestamp (int): gemmes som UTC, kan sammenlignes og filtreres direkte i SQL, og datoen kan læses i databasen
+- Rolle som enum på users i stedet for en roller-tabel: en bruger har præcis én rolle, og der er kun to. En tabel ville være nødvendig ved flere roller pr. bruger
 
 ## 4. Seed-data *(¼ side · skrives 28/11)*
 
-- Seed-script: `npm run seed`
-- Antal rækker pr. entitet, og hvordan data er genereret (evt. med AI)
+- Seed-script: `npm run seed` (`backend/src/seed/seed.ts`). Starter Nest uden HTTP-server (`createApplicationContext`), så det bruger samme config og entities som API'et
+- Idempotent: `TRUNCATE … RESTART IDENTITY CASCADE` først, så det kan køres igen og igen med samme udgangspunkt
+- 25 brugere (1 admin + 24 medlemmer), 25 workshops, ca. 75 bookinger
+- Medlemmernes navne genereres med Faker (dansk locale). Workshop-data er genereret med AI og gennemgået manuelt
+- Datoer er relative til "nu", så holdene altid ligger i fremtiden, uanset hvornår der seedes
+- Bevidste testtilfælde: ét fuldt hold, ét hold med én ledig plads (race condition-test), ét hold i fortiden
+- Testbrugere bruger det reserverede domæne `.test` (RFC 2606), så der aldrig kan sendes mails til rigtige personer
+- Én fælles adgangskode, hashet én gang (bcrypt er langsom med vilje)
 - Ekstra datasæt med ~10.000 hold til index-test (se afsnit 7)
 
 ## 5. Integration med backend *(½ side)*
@@ -80,7 +99,8 @@ SKRIVEVEJLEDNING (fjernes inden aflevering)
 - En transaktion alene løser det ikke under READ COMMITTED
 - Løsning: pessimistisk lås (`SELECT … FOR UPDATE`) på holdet, tæl, tjek kapacitet, opret, commit
 - Alternativer: optimistisk lås (versionsfelt), SERIALIZABLE med retry
-- Bevis: integrationstest med to samtidige bookinger, hvor kun én lykkes
+- Bevis 1: to psql-sessioner, hvor `SELECT … FOR UPDATE` i session B venter, til session A committer *(skærmbilleder)*
+- Bevis 2: script, der sender to samtidige bookinger af den sidste plads mod API'et. Præcis én får 201 og én 409
 
 ## 7. Indexes og query-optimering *(¾ side · skrives 2/12)*
 
@@ -126,7 +146,7 @@ SKRIVEVEJLEDNING (fjernes inden aflevering)
 
 ## 13. Miljøer *(½ side · skrives 7/12)*
 
-- Dev: docker-compose med Postgres (port 5433), `.env`, `synchronize` kun i dev
+- Dev: docker-compose med Postgres (port 5434), `.env`, `synchronize` kun i dev
 - Prod: ikke et krav til DB-afleveringen. Beskriv kort, hvordan prod er tænkt (VPS, Docker Compose, ingen `synchronize`, migrations), og at det kommer med Fullstack/DevEnv
 
 ## 14. Brug af AI *(¼ side · skrives 8/12)*

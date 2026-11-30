@@ -99,7 +99,12 @@ SKRIVEVEJLEDNING (fjernes inden aflevering)
 - En transaktion alene løser det ikke under READ COMMITTED
 - Løsning: pessimistisk lås (`SELECT … FOR UPDATE`) på holdet, tæl, tjek kapacitet, opret, commit
 - Alternativer: optimistisk lås (versionsfelt), SERIALIZABLE med retry
-- Bevis 1: to psql-sessioner, hvor `SELECT … FOR UPDATE` i session B venter, til session A committer *(skærmbilleder)*
+- Bevis 1: to psql-sessioner, hvor `SELECT … FOR UPDATE` i session B venter, til session A committer
+
+![Figur 2: Låsen i to psql-sessioner](img/lock-demo.png)
+
+*Figur 2: Session A (til venstre) har låst hold 2 med `SELECT … FOR UPDATE`. Session B (til højre) forsøger det samme og venter, indtil A kører `COMMIT`.*
+
 - Bevis 2: script, der sender to samtidige bookinger af den sidste plads mod API'et. Præcis én får 201 og én 409
   - Resultat (30/11): med lås giver hver kørsel én 201 og én 409. **Uden lås (lock-linjen udkommenteret) fik begge 201**, så holdet med 1 plads fik 2 bookinger. Det er race conditionen demonstreret i praksis
   - Vinderen er næsten altid den request, der startes først: låsen garanterer ikke *hvem* der vinder, kun at der aldrig bliver to vindere
@@ -111,9 +116,18 @@ SKRIVEVEJLEDNING (fjernes inden aflevering)
 ## 7. Indexes og query-optimering *(¾ side · skrives 2/12)*
 
 - Index på `workshops.starts_at` til filteret `?from=&to=`
-- `EXPLAIN ANALYZE` før og efter med **100.000 hold** (indsat med `INSERT … SELECT … FROM generate_series(1, 100000)`, efterfulgt af `ANALYZE`) *(skærmbilleder)*
+- `EXPLAIN ANALYZE` før og efter med **100.000 hold** (indsat med `INSERT … SELECT … FROM generate_series(1, 100000)`, efterfulgt af `ANALYZE`)
+
+![Figur 3: Query-plan uden index](img/explain-uden-index.png)
+
+*Figur 3: Uden index. Postgres læser hele tabellen (Parallel Seq Scan med to workers, hver fjerner ~49.500 rækker) og sorterer bagefter. Execution Time: 80 ms.*
+
+![Figur 4: Query-plan med index](img/explain-med-index.png)
+
+*Figur 4: Med index på `starts_at`. Index Scan henter kun de 20 relevante rækker, allerede sorteret, så Sort-trinnet forsvinder. Execution Time: 0,2 ms.*
+
   - Query: samme som `GET /workshops?from=&to=`: `WHERE starts_at BETWEEN … ORDER BY starts_at LIMIT 20`
-  - Uden index: Seq Scan + Sort, ~99.900 rækker læst forgæves (`Rows Removed by Filter`), **~80 ms** (første kørsel, kold cache; gentagne kørsler ~5–10 ms)
+  - Uden index: Parallel Seq Scan (2 workers, `loops=2`, så `Rows Removed` skal ganges med 2) + Sort, ~99.900 rækker læst forgæves (`Rows Removed by Filter`), **~80 ms** (første kørsel, kold cache; gentagne kørsler ~5–10 ms)
   - Med index: Index Scan, intet Sort-trin, **~0,2 ms**
   - Sort forsvinder, fordi et B-tree-index allerede er sorteret: indexet hjælper både `WHERE` og `ORDER BY`, og Postgres kan stoppe efter 20 rækker (`LIMIT`)
   - 10.000 rækker gav kun ~1 ms mod ~0,5 ms. Effekten af et index vokser med tabellens størrelse

@@ -101,11 +101,25 @@ SKRIVEVEJLEDNING (fjernes inden aflevering)
 - Alternativer: optimistisk lås (versionsfelt), SERIALIZABLE med retry
 - Bevis 1: to psql-sessioner, hvor `SELECT … FOR UPDATE` i session B venter, til session A committer *(skærmbilleder)*
 - Bevis 2: script, der sender to samtidige bookinger af den sidste plads mod API'et. Præcis én får 201 og én 409
+  - Resultat (30/11): med lås giver hver kørsel én 201 og én 409. **Uden lås (lock-linjen udkommenteret) fik begge 201**, så holdet med 1 plads fik 2 bookinger. Det er race conditionen demonstreret i praksis
+  - Vinderen er næsten altid den request, der startes først: låsen garanterer ikke *hvem* der vinder, kun at der aldrig bliver to vindere
+- MVCC: en almindelig `SELECT` (uden `FOR UPDATE`) venter ikke på låsen. Læsere blokerer ikke, så holdlisten kan vises, mens nogen booker
+- Row-level lock: `FOR UPDATE` på hold 3 venter ikke, mens hold 2 er låst. Bookinger på forskellige hold blokerer ikke hinanden
+- Hvorfor dobbeltbooking-tjekket (samme bruger, samme hold) også er sikkert: låsen på holdet tvinger også to requests fra samme bruger i kø. UNIQUE-constraintet er sidste sikkerhedsnet
+- TypeORM: `dataSource.transaction(async (manager) => …)` giver BEGIN/COMMIT, og en kastet exception giver automatisk ROLLBACK. Alt skal gå via `manager`, ellers kører det uden for transaktionen
 
 ## 7. Indexes og query-optimering *(¾ side · skrives 2/12)*
 
 - Index på `workshops.starts_at` til filteret `?from=&to=`
-- `EXPLAIN ANALYZE` før og efter med ~10.000 hold: Seq Scan → Index Scan *(figur eller kodeblok)*
+- `EXPLAIN ANALYZE` før og efter med **100.000 hold** (indsat med `INSERT … SELECT … FROM generate_series(1, 100000)`, efterfulgt af `ANALYZE`) *(skærmbilleder)*
+  - Query: samme som `GET /workshops?from=&to=`: `WHERE starts_at BETWEEN … ORDER BY starts_at LIMIT 20`
+  - Uden index: Seq Scan + Sort, ~99.900 rækker læst forgæves (`Rows Removed by Filter`), **~80 ms** (første kørsel, kold cache; gentagne kørsler ~5–10 ms)
+  - Med index: Index Scan, intet Sort-trin, **~0,2 ms**
+  - Sort forsvinder, fordi et B-tree-index allerede er sorteret: indexet hjælper både `WHERE` og `ORDER BY`, og Postgres kan stoppe efter 20 rækker (`LIMIT`)
+  - 10.000 rækker gav kun ~1 ms mod ~0,5 ms. Effekten af et index vokser med tabellens størrelse
+- Med kun 25 rækker vælger planneren Seq Scan, selv om indexet findes: hele tabellen ligger på én side. Et index er et tilbud til query-planneren, ikke en ordre
+- `ANALYZE` opdaterer plannerens statistik. Uden den tror planneren, at tabellen stadig er lille
+- Selektivitet: et bredt filter (`starts_at >= now() - 1 dag`, rammer næsten alle rækker) giver Seq Scan trods index, fordi det er billigere at læse hele tabellen i ét stræk
 - Den unikke index på (user_id, workshop_id) dækker også opslag på user_id (`GET /me/bookings`)
 - Ulempe ved indexes: langsommere skrivning og mere plads
 

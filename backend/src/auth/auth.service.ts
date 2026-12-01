@@ -4,6 +4,7 @@ import { UsersService } from '../users/users.service';
 import { JwtService } from '@nestjs/jwt';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
+import { BCRYPT_ROUNDS } from './auth.constants';
 
 @Injectable()
 export class AuthService {
@@ -17,7 +18,7 @@ export class AuthService {
         if (existing) {
             throw new ConflictException('Email er allerede i brug');
         }
-        const passwordHash = await bcrypt.hash(dto.password, 10);
+        const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
         const user = await this.usersService.create({
             email: dto.email,
             name: dto.name,

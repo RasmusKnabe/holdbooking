@@ -7,6 +7,7 @@ import { User, UserRole } from '../users/user.entity';
 import { Workshop } from '../workshops/workshop.entity';
 import { Booking } from '../bookings/booking.entity';
 import { workshopsData } from './workshops.data';
+import { BCRYPT_ROUNDS } from '../auth/auth.constants';
 
 async function seed() {
     const app = await NestFactory.createApplicationContext(AppModule);
@@ -17,7 +18,7 @@ async function seed() {
 
     // 2. Opret brugere
     const usersRepo = dataSource.getRepository(User);
-    const passwordHash = await bcrypt.hash('Password123', 10);
+    const passwordHash = await bcrypt.hash('Password123', BCRYPT_ROUNDS);
 
     const admin = usersRepo.create({
         email: 'admin@holdbooking.test',

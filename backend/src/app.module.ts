@@ -24,7 +24,7 @@ import { AuthModule } from './auth/auth.module';
         password: config.get('DB_PASSWORD'),
         database: config.get('DB_NAME'),
         autoLoadEntities: true,
-        synchronize: true, // kun i dev, ligesom i slidesne
+        synchronize: config.get('DB_SYNCHRONIZE') === 'true',
       }),
     }),
     UsersModule,

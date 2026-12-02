@@ -142,7 +142,23 @@ SKRIVEVEJLEDNING (fjernes inden aflevering)
 - Hashing: bcrypt med salt, aldrig klartekst
 - SQL injection: TypeORM bruger parametriserede queries *(eksempel på sårbar vs. sikker kode)*
 - DB-roller: admin-konto (ejer af skemaet) og app-konto med minimale rettigheder (`GRANT SELECT, INSERT, UPDATE, DELETE`)
-- Bevis: app-kontoen kan ikke køre `DROP TABLE`
+  - Script: `database/roles.sql`. Køres som admin, efter at tabellerne findes (`ALL TABLES` dækker kun eksisterende tabeller)
+  - Admin = `holdbooking` (fra docker-compose, ejer tabellerne). Bruges kun til skemaændringer og seed, aldrig af appen
+  - App = `holdbooking_app`: `CONNECT` på databasen, `USAGE` på skemaet, `SELECT/INSERT/UPDATE/DELETE` på tabeller, `USAGE/SELECT` på sekvenser (ellers fejler INSERT, fordi id hentes med `nextval`)
+  - Bevidst udeladt: `TRUNCATE`, `DROP`, `ALTER`, `CREATE`. Least privilege: en angriber, der overtager appen (fx via SQL injection), kan højst det, appen selv kan
+  - Adgangskoden står ikke i scriptet (det ligger i git). Den gives som psql-variabel (`-v app_password=…` → `PASSWORD :'app_password'`) og hentes fra `.env`. Genereret med `openssl rand -hex 24`
+- Konsekvens for TypeORM: `synchronize` laver `CREATE/ALTER TABLE` ved opstart, hvilket app-kontoen ikke må → styres nu af `DB_SYNCHRONIZE` i `.env` (`=== 'true'`, fordi `.env`-værdier er strenge og `Boolean('false')` er `true`). Fail-safe: mangler variablen, ændres skemaet ikke
+- Seed bruger `TRUNCATE` → skal køres som admin: `DB_USER=holdbooking DB_PASSWORD=… npm run seed`. Kørt som app-kontoen: `permission denied for table bookings` (fejlkode 42501, insufficient_privilege). Endnu et bevis
+- Bevis (psql som `holdbooking_app`): `SELECT` virker, `DROP TABLE`, `TRUNCATE` og `CREATE TABLE` afvises (Figur 5a–d). Backenden kører normalt som app-kontoen (login, hent, book, aflys testet i Postman)
+- Note: psql inde i containeren spørger ikke om adgangskode (Postgres-imaget stoler på lokale forbindelser). Testen viser rettigheder, ikke login. Login med adgangskode er vist ved, at backenden forbinder udefra på port 5434
+- Begrænsning: admin-kontoen er her også superuser (sådan opretter Postgres-imaget `POSTGRES_USER`). I prod bør skemaejeren være en almindelig rolle, og superuser kun bruges til drift
+
+![Figur 5a: SELECT som app-kontoen](img/roller-select.png)
+![Figur 5b: DROP TABLE som app-kontoen](img/roller-drop-table.png)
+![Figur 5c: TRUNCATE som app-kontoen](img/roller-truncate.png)
+![Figur 5d: CREATE TABLE som app-kontoen](img/roller-create-table.png)
+
+*Figur 5: App-kontoen `holdbooking_app` i psql. (a) Læsning er tilladt. (b) `DROP TABLE` afvises, fordi kun ejeren må slette tabeller. (c) `TRUNCATE` afvises, fordi rettigheden ikke er givet. (d) Kontoen må ikke oprette nye tabeller i skemaet `public`.*
 
 ## 9. Alternativt design: dokumentdatabase (MongoDB) *(1 side · skrives 4/12)*
 

@@ -162,10 +162,23 @@ SKRIVEVEJLEDNING (fjernes inden aflevering)
 
 ## 9. Alternativt design: dokumentdatabase (MongoDB) *(1 side · skrives 4/12)*
 
-- Dokumentmodel: users, workshops, bookings
-- Embed eller reference for bookinger? *(begrund)*
-- 3–4 eksempelqueries
-- Hvordan håndteres kapacitet og dobbeltbooking uden fremmednøgler og join?
+Fuldt design med dokumenter, queries og indexes: `database/mongodb-design.md`
+
+- To collections: `users` og `workshops`. Bookinger **embeddes** som array i hold-dokumentet (`{ userId, createdAt }`)
+- Hvorfor embed:
+  - Arrayet har en øvre grænse (`capacity`, maks ~20) → vokser aldrig ukontrolleret (tommelfingerregel fra Lecture 4)
+  - Hold og bookinger læses ofte sammen
+  - **Vigtigst:** ændringer af ét dokument er atomare i MongoDB → kapacitetstjek + indsættelse i én betinget `updateOne` (filter: ikke startet, `$ne` på `bookings.userId`, `$expr` med `$size < capacity`, derefter `$push`). Ingen transaktion og ingen lås, hvor Postgres skal bruge `SELECT … FOR UPDATE`
+- Hvorfor users ikke embeddes: en bruger har bookinger på mange hold → navn og email ville blive kopieret mange steder
+- `userId` er en reference uden fremmednøgle. MongoDB tjekker ikke, at brugeren findes, og sletning af en bruger fjerner ikke dennes bookinger (ingen `ON DELETE CASCADE`) → skal håndteres i applikationen
+- Ulemper:
+  - "Mine bookinger" er mere besværlig: bookingerne ligger spredt i hvert hold i stedet for i én tabel. Hurtig med et multikey index på `bookings.userId`
+  - Den betingede booking svarer kun "matchede 0 dokumenter". Den siger ikke *hvorfor* (fyldt, allerede booket eller startet). Postgres-versionen giver tre forskellige fejl
+  - Dobbeltbooking kan ikke forhindres med et unique index, fordi unikhed i Mongo gælder på tværs af dokumenter, ikke inden for ét array → klares med `$ne` i queryen (i Postgres: `UNIQUE (user_id, workshop_id)`)
+  - Intet skema → en tastefejl i et feltnavn (`iserID`) giver ingen fejl, bare et tomt resultat
+  - Embeddede bookinger har intet eget id → `DELETE /bookings/:id` bliver naturligt til `DELETE /workshops/:id/bookings` (fjern *min* booking)
+- 4 queries, én pr. endpoint: hold i datointerval med pagination (`find` + `$gte/$lt` + projection + `sort/skip/limit`), book (betinget `updateOne` + `$push`), mine bookinger (`find` på `"bookings.userId"`), aflys (`updateOne` + `$pull`, med `userId` i betingelsen = IDOR-beskyttelse)
+- Indexes: `startsAt`, `bookings.userId` (multikey) og `users.email` (unique). Leftmost prefix-reglen: et sammensat index med `title` forrest kunne ikke bruges af "mine bookinger"
 
 ## 10. Alternativt design: grafdatabase (Neo4j) *(1 side · skrives 5/12)*
 
@@ -176,15 +189,15 @@ SKRIVEVEJLEDNING (fjernes inden aflevering)
 
 | | PostgreSQL | MongoDB | Neo4j |
 |---|---|---|---|
-| Dataintegritet | | | |
-| Normalisering | | | |
-| Transaktioner | | | |
-| Komplekse queries | | | |
-| Sikkerhed | | | |
+| Dataintegritet | | Ingen FK, ingen CHECK, intet skema (kan tilføjes med `$jsonSchema`-validering) | |
+| Normalisering | | Bevidst denormaliseret: bookinger embeddet i hold | |
+| Transaktioner | | Ét dokument er atomart → booking uden transaktion. Multi-dokument-transaktioner findes, men kræver replica set | |
+| Komplekse queries | | Simpelt for hold + bookinger. "Mine bookinger" kræver søgning i arrays | |
+| Sikkerhed | | NoSQL injection (fx `{ $ne: null }` som input), roller pr. database/collection | |
 
 ## 12. Migreringsproces *(½ side · skrives 6/12)*
 
-- Fra PostgreSQL til MongoDB: *(trin)*
+- Fra PostgreSQL til MongoDB: *(trin)* · idé: ét hold-dokument pr. række i `workshops` med bookingerne hentet via `JOIN` og lagt i arrayet. Postgres-id'er → nye `ObjectId`'er, så der skal laves en tabel over, hvilket gammelt id der svarer til hvilket nyt, så `userId` kan oversættes
 - Fra PostgreSQL til Neo4j: *(trin)*
 - Udfordringer: id'er, relationer og constraints, der skal flyttes ind i applikationen
 

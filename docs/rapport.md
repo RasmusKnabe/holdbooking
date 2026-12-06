@@ -182,24 +182,48 @@ Fuldt design med dokumenter, queries og indexes: `database/mongodb-design.md`
 
 ## 10. Alternativt design: grafdatabase (Neo4j) *(1 side · skrives 5/12)*
 
-- Noder: `(:User)`, `(:Workshop)` · relation: `(:User)-[:BOOKED {createdAt}]->(:Workshop)`
-- 3–4 Cypher-queries, inkl. "medlemmer der tog dette hold, tog også …"
+Fuldt design med eksempeldata, constraints og queries: `database/neo4j-design.md`
+
+- Model: `(:User)-[:BOOKED {createdAt}]->(:Workshop)-[:IN_CATEGORY]->(:Category)`
+- Booking = **relation**, ikke node: join-tabellen fra Postgres bliver til en kant. `userId`/`workshopId` forsvinder, fordi de *er* relationens to ender. Ulempe: en relation kan ikke selv have relationer (fx en betaling) → så skulle booking være en node
+- Kategori = **node**, ikke property → bliver en "vej" i grafen, som anbefalinger kan gå ad (Query 6)
+- Egen vurdering: Neo4j's styrke er relationer over mange led, hvor SQL kræver mange joins. En simpel booking-app udnytter den kun lidt. **Undtagelsen er anbefalinger**
+- Constraints: unique på `User.id`, `User.email`, `Workshop.id`, `Category.name`. Index på `Workshop.startsAt`. Ingen `CHECK` og ingen "højst én relation mellem to noder" → håndhæves i queries
+- Booking-query: `SET w._lock` giver en skrivelås på holdet (svarer til `SELECT … FOR UPDATE`). Uden den kan to transaktioner begge tælle 9/10. Kapacitet via `COUNT { (w)<-[:BOOKED]-() } < w.capacity`, dobbeltbooking via `NOT (u)-[:BOOKED]->(w)`
+- Anbefalingsquery ("deltagere på dine hold tog også …"): én sti i Cypher vs. `bookings` joinet med sig selv 3 gange i SQL. Begge versioner i design-filen → god til eksamen
+- Parametre (`$userId`) beskytter mod Cypher injection, ligesom parametriserede SQL-queries
+- Neo4j's interne `elementId` kan genbruges efter sletning → behold eget `id` (gør også migrering nem)
 
 ## 11. Sammenligning *(¾ side · skrives 6/12)*
 
 | | PostgreSQL | MongoDB | Neo4j |
 |---|---|---|---|
-| Dataintegritet | | Ingen FK, ingen CHECK, intet skema (kan tilføjes med `$jsonSchema`-validering) | |
-| Normalisering | | Bevidst denormaliseret: bookinger embeddet i hold | |
-| Transaktioner | | Ét dokument er atomart → booking uden transaktion. Multi-dokument-transaktioner findes, men kræver replica set | |
-| Komplekse queries | | Simpelt for hold + bookinger. "Mine bookinger" kræver søgning i arrays | |
-| Sikkerhed | | NoSQL injection (fx `{ $ne: null }` som input), roller pr. database/collection | |
+| Dataintegritet | Stærkest: FK, `UNIQUE (user_id, workshop_id)`, `CHECK (capacity > 0)`, `NOT NULL`, fast skema, `ON DELETE CASCADE` | Ingen FK, ingen CHECK, intet skema (kan tilføjes med `$jsonSchema`-validering) | Unique constraints og (Enterprise) existence constraints. Relationer kan ikke pege på noget, der ikke findes, men ingen CHECK, og "højst én booking" skal klares i query |
+| Normalisering | Normaliseret (3NF): hver oplysning ét sted | Bevidst denormaliseret: bookinger embeddet i hold | Ikke relevant på samme måde: relationer er data. Kategori som node fjerner gentagne kategori-strenge |
+| Transaktioner | ACID, `SELECT … FOR UPDATE`, isolationsniveauer | Ét dokument er atomart → booking uden transaktion. Multi-dokument-transaktioner findes, men kræver replica set | ACID-transaktioner. Ingen læselås → skrivelås skal tages bevidst (`SET w._lock`) |
+| Komplekse queries | Stærk til aggregering og rapporter. Mange led → mange joins | Simpelt for hold + bookinger. "Mine bookinger" kræver søgning i arrays | Stærkest til stier og anbefalinger. Svagere til tabelagtige rapporter |
+| Sikkerhed | Roller og `GRANT` helt ned på tabel/kolonne (vist med app-kontoen). Parametriserede queries mod SQL injection | NoSQL injection (fx `{ $ne: null }` som input), roller pr. database/collection | Cypher injection → parametre. Rollebaseret adgang (finkornet kun i Enterprise) |
+| Passer til holdbooking | **Valgt:** kapacitet og dobbeltbooking håndhæves af databasen | Godt til at læse hold med deltagere i ét opslag | Godt som supplement til anbefalinger (polyglot persistence) |
+
+- Konklusion til afsnittet: Postgres valgt, fordi bookingreglerne kræver integritet og sikre transaktioner. Neo4j ville være det naturlige supplement, hvis appen fik anbefalinger
 
 ## 12. Migreringsproces *(½ side · skrives 6/12)*
 
-- Fra PostgreSQL til MongoDB: *(trin)* · idé: ét hold-dokument pr. række i `workshops` med bookingerne hentet via `JOIN` og lagt i arrayet. Postgres-id'er → nye `ObjectId`'er, så der skal laves en tabel over, hvilket gammelt id der svarer til hvilket nyt, så `userId` kan oversættes
-- Fra PostgreSQL til Neo4j: *(trin)*
-- Udfordringer: id'er, relationer og constraints, der skal flyttes ind i applikationen
+- Generelt: ETL (extract → transform → load). Postgres forbliver kilden ("sandheden"), og migreringen kan køres igen (idempotent: ryd eller brug `MERGE`/upsert)
+- Rækkefølge: brugere først, så hold, så bookinger, fordi bookinger peger på de to andre
+- **PostgreSQL → MongoDB:**
+  1. `users` → `users`-collection, én til én (snake_case → camelCase, `password_hash` følger med)
+  2. Hver række i `workshops` → ét dokument. Bookingerne hentes med `JOIN` (eller `json_agg` i Postgres) og lægges i arrayet `bookings`
+  3. Id'er: Postgres-id'er → nye `ObjectId`'er. Kræver en tabel over gammelt id → nyt id, så `userId` i bookingerne kan oversættes. Alternativ: behold talværdierne som `_id`
+  4. Opret indexes (`startsAt`, `bookings.userId`, unik `email`) *før* data indsættes, så dubletter afvises
+- **PostgreSQL → Neo4j:**
+  1. Opret constraints først (unique `id`, `email`, `Category.name`)
+  2. `users` → `(:User)`-noder og `workshops` → `(:Workshop)`-noder. Behold Postgres-id'et som `id` → ingen oversættelsestabel nødvendig
+  3. `DISTINCT category` → `(:Category)`-noder, derefter `[:IN_CATEGORY]` fra hvert hold (hold med `NULL` får ingen)
+  4. Hver række i `bookings` → `MATCH` bruger og hold på `id`, `CREATE` en `[:BOOKED {createdAt}]`
+  5. Værktøj: script med `pg`- og `neo4j-driver` (som i `Databases2/Data Migration`), eller CSV-eksport + `LOAD CSV`
+- Validering bagefter: sammenlign antal (25 brugere, 25 hold, 77 bookinger) og stikprøver
+- Udfordringer: id'er, datoer (`timestamptz` → `ISODate`/`datetime`), `NULL`-felter, og regler, der før lå i databasen (FK, CHECK, UNIQUE), skal nu ligge i applikationen eller i queries
 
 ## 13. Miljøer *(½ side · skrives 7/12)*
 
